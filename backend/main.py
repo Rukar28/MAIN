@@ -1,9 +1,10 @@
-from fastapi import FastAPI, BackgroundTasks
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 import logging
-import cv2
-from ultralytics import YOLO
+import json
+from typing import List, Dict, Any
+from elephant_detector import detector, start_detection, stop_detection
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -20,119 +21,96 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Global variables
-detection_results = {
-    "elephant_detected": False, 
-    "detections": [], 
-    "message": "Detection not started",
-    "status": "stopped"
-}
-model = YOLO("yolov8n.pt")
-camera = None
-detection_active = False
+# WebSocket connection manager
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
 
-async def run_detection():
-    global camera, detection_active, detection_results
-    
-    try:
-        # Initialize camera
-        camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-        camera.set(3, 640)
-        camera.set(4, 480)
-        
-        if not camera.isOpened():
-            detection_results["message"] = "❌ Could not access camera"
-            detection_results["status"] = "error"
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+        logger.info(f"WebSocket connected. Total connections: {len(self.active_connections)}")
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+        logger.info(f"WebSocket disconnected. Total connections: {len(self.active_connections)}")
+
+    async def broadcast(self, message: Dict[str, Any]):
+        if not self.active_connections:
             return
         
-        detection_active = True
-        detection_results["message"] = "🔍 Elephant detection active - Looking for elephants..."
-        detection_results["status"] = "running"
+        message_str = json.dumps(message)
+        disconnected = []
         
-        logger.info("Elephant detection started")
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message_str)
+            except:
+                disconnected.append(connection)
         
-        while detection_active:
-            ret, frame = camera.read()
-            if not ret:
-                await asyncio.sleep(0.1)
-                continue
-            
-            # Run YOLO detection
-            results = model(frame, verbose=False)
-            elephant_found = False
-            detections = []
+        # Remove disconnected connections
+        for conn in disconnected:
+            self.disconnect(conn)
 
-            if results[0].boxes is not None:
-                for box in results[0].boxes:
-                    cls_id = int(box.cls[0])
-                    cls_name = model.names[cls_id].lower()
-                    
-                    if cls_name == "elephant":
-                        elephant_found = True
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        confidence = float(box.conf[0])
-                        
-                        detections.append({
-                            "class": cls_name,
-                            "confidence": round(confidence, 2),
-                            "bbox": [x1, y1, x2, y2]
-                        })
+# Global connection manager
+manager = ConnectionManager()
+
+# WebSocket endpoint
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Keep connection alive and handle any incoming messages
+            data = await websocket.receive_text()
+            message = json.loads(data)
             
-            # Update global results
-            detection_results = {
-                "elephant_detected": elephant_found,
-                "detections": detections,
-                "message": f"🐘 Elephant detected! {len(detections)} found" if elephant_found else "No elephant detected",
-                "status": "running"
-            }
+            if message.get("type") == "start_detection":
+                if not detector.is_detection_active():
+                    # Start detection in background
+                    asyncio.create_task(start_detection(manager))
+                    await manager.broadcast({
+                        "type": "info",
+                        "message": "🔍 Starting elephant detection..."
+                    })
+                else:
+                    await manager.broadcast({
+                        "type": "warning",
+                        "message": "⚠️ Detection already running"
+                    })
             
-            await asyncio.sleep(0.1)  # ~10 FPS
-            
+            elif message.get("type") == "stop_detection":
+                stop_detection()
+                await manager.broadcast({
+                    "type": "info",
+                    "message": "⏹️ Elephant detection stopped"
+                })
+                
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
     except Exception as e:
-        logger.error(f"Detection error: {e}")
-        detection_results["message"] = f"❌ Error: {str(e)}"
-        detection_results["status"] = "error"
-    finally:
-        # Clean up
-        if camera:
-            camera.release()
-        detection_active = False
-        logger.info("Elephant detection stopped")
+        logger.error(f"WebSocket error: {e}")
+        manager.disconnect(websocket)
 
 @app.get("/")
 async def root():
-    return {"message": "Elephant Watch API - Use /start-detection to begin"}
+    return {"message": "Elephant Watch API - WebSocket available at /ws"}
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "detection_active": detection_active}
-
-@app.get("/start-detection")
-async def start_detection(background_tasks: BackgroundTasks):
-    global detection_active
-    if not detection_active:
-        background_tasks.add_task(run_detection)
-        return {"message": "✅ Elephant detection started", "status": "started"}
-    return {"message": "⚠️ Detection already running", "status": "already_running"}
-
-@app.get("/stop-detection")
-async def stop_detection():
-    global detection_active
-    detection_active = False
-    detection_results["status"] = "stopped"
-    detection_results["message"] = "⏹️ Detection stopped"
-    return {"message": "✅ Elephant detection stopped", "status": "stopped"}
+    return {
+        "status": "ok", 
+        "detection_active": detector.is_detection_active(),
+        "connections": len(manager.active_connections)
+    }
 
 @app.get("/detection-status")
 async def get_detection_status():
-    return detection_results
-
-@app.get("/camera-status")
-async def get_camera_status():
-    test_cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    is_working = test_cam.isOpened()
-    test_cam.release()
-    return {"camera_available": is_working}
+    return {
+        "detection_active": detector.is_detection_active(),
+        "connections": len(manager.active_connections)
+    }
 
 if __name__ == "__main__":
     import uvicorn

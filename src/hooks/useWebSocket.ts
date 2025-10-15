@@ -4,6 +4,8 @@ import { toast } from "sonner";
 interface WebSocketMessage {
   type: string;
   message: string;
+  detections?: any[];
+  timestamp?: number;
 }
 
 const WS_URL = "ws://localhost:8000/ws";
@@ -12,6 +14,20 @@ export const useWebSocket = (onMessage: (data: WebSocketMessage) => void) => {
   const [isConnected, setIsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout>();
+
+  const sendMessage = useCallback((message: any) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(message));
+    }
+  }, []);
+
+  const startDetection = useCallback(() => {
+    sendMessage({ type: "start_detection" });
+  }, [sendMessage]);
+
+  const stopDetection = useCallback(() => {
+    sendMessage({ type: "stop_detection" });
+  }, [sendMessage]);
 
   const connect = useCallback(() => {
     try {
@@ -61,7 +77,7 @@ export const useWebSocket = (onMessage: (data: WebSocketMessage) => void) => {
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
     }
-    
+
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -78,5 +94,7 @@ export const useWebSocket = (onMessage: (data: WebSocketMessage) => void) => {
     isConnected,
     connect,
     disconnect,
+    startDetection,
+    stopDetection,
   };
 };

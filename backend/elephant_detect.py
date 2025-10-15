@@ -1,102 +1,49 @@
 import cv2
-import asyncio
-import logging
 from ultralytics import YOLO
-import numpy as np
-from typing import Optional
 
-logger = logging.getLogger(__name__)
+# Load the YOLOv8 model
+model = YOLO("yolov8n.pt")
 
-class ElephantDetector:
-    def __init__(self):
-        # Load YOLOv8 model
-        self.model = YOLO("yolov8n.pt")
-        self.camera: Optional[cv2.VideoCapture] = None
-        self.detection_active = False
-        
-    async def start_detection(self, connection_manager):
-        """Start elephant detection and send results via WebSocket"""
-        self.detection_active = True
-        
-        try:
-            # Initialize camera
-            self.camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            self.camera.set(3, 640)
-            self.camera.set(4, 480)
-            
-            if not self.camera.isOpened():
-                await connection_manager.broadcast({
-                    "type": "error",
-                    "message": "Could not access camera"
-                })
-                return
-            
-            await connection_manager.broadcast({
-                "type": "info", 
-                "message": "Elephant detection started - Camera activated"
-            })
-            
-            while self.detection_active:
-                # Read frame from camera
-                ret, frame = self.camera.read()
-                
-                if not ret:
-                    logger.warning("Failed to grab frame")
-                    await asyncio.sleep(0.1)
-                    continue
-                
-                # Run YOLO detection
-                results = self.model(frame, verbose=False)
-                elephant_found = False
-                detections = []
+# Open camera
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+cap.set(3, 640)
+cap.set(4, 480)
 
-                # Check for elephant detections
-                for box in results[0].boxes:
-                    cls_id = int(box.cls[0])
-                    cls_name = self.model.names[cls_id].lower()
-                    
-                    if cls_name == "elephant":
-                        elephant_found = True
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        confidence = float(box.conf[0])
-                        
-                        detections.append({
-                            "class": cls_name,
-                            "confidence": round(confidence, 2),
-                            "bbox": [x1, y1, x2, y2]
-                        })
-                
-                # Send detection results to all connected clients
-                await connection_manager.broadcast({
-                    "type": "detection",
-                    "elephant_detected": elephant_found,
-                    "detections": detections,
-                    "message": f"🐘 Elephant detected! {len(detections)} found" if elephant_found else "No elephant detected"
-                })
-                
-                # Small delay
-                await asyncio.sleep(0.1)
-                
-        except Exception as e:
-            logger.error(f"Error in detection: {e}")
-            await connection_manager.broadcast({
-                "type": "error",
-                "message": f"Detection error: {str(e)}"
-            })
-        finally:
-            self.stop_detection()
-    
-    def stop_detection(self):
-        """Stop detection and release camera"""
-        self.detection_active = False
-        if self.camera:
-            self.camera.release()
-        logger.info("Elephant detection stopped")
+if not cap.isOpened():
+    print("Camera could not be opened.")
+    exit()
 
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        print("Failed to grab frame.")
+        break
 
-# Global detector instance
-detector = ElephantDetector()
+    # Run YOLO only for 'elephant' class
+    results = model(frame, verbose=False)
+    elephant_found = False
 
-async def start_detection(connection_manager):
-    """Start the elephant detection system"""
-    await detector.start_detection(connection_manager)
+    # Check if 'elephant' is in the detections
+    for box in results[0].boxes:
+        cls_id = int(box.cls[0])
+        cls_name = model.names[cls_id].lower()
+        if cls_name == "elephant":
+            elephant_found = True
+            # Draw only the elephant bounding box
+            x1, y1, x2, y2 = box.xyxy[0]
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (0, 0, 255), 3)
+            cv2.putText(frame, "ELEPHANT DETECTED!", (50, 50),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
+
+    if not elephant_found:
+        cv2.putText(frame, "No elephant detected", (50, 50),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+
+    # Show only this filtered frame
+    cv2.imshow("Elephant Detector", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()

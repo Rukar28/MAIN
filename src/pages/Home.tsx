@@ -2,7 +2,6 @@ import { Link } from "react-router-dom";
 import { Shield, Camera, Bell, MapPin, TreePine, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import elephantHero from "@/assets/elephant-hero.jpg";
 
 const Home = () => {
   const features = [
@@ -40,7 +39,7 @@ const Home = () => {
       <section className="relative h-[90vh] flex items-center justify-center overflow-hidden">
         <div 
           className="absolute inset-0 bg-cover bg-center"
-          style={{ backgroundImage: `url(${elephantHero})` }}
+          style={{ backgroundImage: "url('/elephant.jpg')" }}
         />
         <div className="absolute inset-0 bg-gradient-hero" />
         

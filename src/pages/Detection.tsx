@@ -26,15 +26,20 @@ const Detection = () => {
     }
   }, []);
 
-  const { isConnected, connect, disconnect } = useWebSocket(handleMessage);
+  const { isConnected, connect, disconnect, startDetection, stopDetection } = useWebSocket(handleMessage);
 
   const handleStartDetection = () => {
     setIsDetecting(true);
     connect();
+    // Start detection after connection is established
+    setTimeout(() => {
+      startDetection();
+    }, 1000);
   };
 
   const handleStopDetection = () => {
     setIsDetecting(false);
+    stopDetection();
     disconnect();
   };
 
